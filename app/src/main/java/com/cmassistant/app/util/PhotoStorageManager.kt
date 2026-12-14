@@ -20,7 +20,7 @@ import java.util.zip.ZipOutputStream
 object PhotoStorageManager {
 
     private fun sanitize(name: String): String =
-        name.replace(Regex("[\\/:*?"<>|\s]+"), "_").take(32)
+        name.replace(Regex("""[\\/:*?"<>|\s]+"""), "_").take(32)
 
     fun rootPhotoDir(context: Context): File =
         File(context.filesDir, "CustomerPhotos").apply { if (!exists()) mkdirs() }
