@@ -94,7 +94,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.6.0")
 
     // 高德地图 3D + 定位 SDK
-    implementation("com.amap.api:3dmap:9.8.3")
+    implementation("com.amap.api:3dmap:10.0.600")
 
     // 协程
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
