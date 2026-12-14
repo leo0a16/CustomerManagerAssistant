@@ -6,10 +6,6 @@ import android.net.Uri
 import android.widget.Toast
 import com.cmassistant.app.data.CustomerEntity
 
-/**
- * 唤起手机本地高德地图 App 开始驾车导航。
- * dev=0 表示传入的经纬度已是高德坐标系（GCJ-02），无需二次偏移。
- */
 object AmapNavigator {
 
     fun navigateTo(context: Context, customer: CustomerEntity) {
@@ -17,7 +13,7 @@ object AmapNavigator {
             Toast.makeText(context, "该客户缺少有效经纬度，请先校准坐标", Toast.LENGTH_SHORT).show()
             return
         }
-        val poiName = Uri.encode(customer.shopName)
+        val poiName = Uri.encode(customer.displayName)
         val amapUri = Uri.parse(
             "androidamap://navi?sourceApplication=客户经理助手" +
                 "&poiname=$poiName" +
@@ -30,7 +26,6 @@ object AmapNavigator {
         try {
             context.startActivity(intent)
         } catch (_: Exception) {
-            // 未安装高德 App 时降级打开高德网页版导航
             val webUri = Uri.parse(
                 "https://uri.amap.com/navigation?to=${customer.gcjLng},${customer.gcjLat},$poiName&mode=car&callnative=1"
             )

@@ -46,6 +46,7 @@ fun RoutePlanScreen(
     onQuickPhoto: (CustomerEntity) -> Unit,
     onOpenDetail: (CustomerEntity) -> Unit,
     onGoPickCustomers: () -> Unit,
+    onImportVisitPlan: () -> Unit,
     onLocationUpdated: (Double, Double) -> Unit
 ) {
     val context = LocalContext.current
@@ -68,7 +69,6 @@ fun RoutePlanScreen(
     val estMinutes = ((currKm / 38.0) * 60 + orderedStops.size * 6).roundToInt()
     val doneCount = orderedStops.count { it.customerCode in state.visitedCodes }
 
-    // 绑定高德 MapView 生命周期
     val mapView = remember {
         MapView(context).apply { onCreate(Bundle()) }
     }
@@ -88,7 +88,6 @@ fun RoutePlanScreen(
         }
     }
 
-    // 重绘高德地图上的打点与路线折线
     LaunchedEffect(orderedStops, state.visitedCodes, state.currentLocation) {
         val aMap = mapView.map ?: return@LaunchedEffect
         aMap.clear()
@@ -119,8 +118,8 @@ fun RoutePlanScreen(
                 aMap.addMarker(
                     MarkerOptions()
                         .position(pt)
-                        .title("第 ${idx + 1} 站：${stop.shopName}")
-                        .snippet(stop.address)
+                        .title("第 ${idx + 1} 站：${stop.displayName}")
+                        .snippet(stop.displayShopSubtitle.ifBlank { stop.address })
                         .icon(
                             BitmapDescriptorFactory.defaultMarker(
                                 if (visited) BitmapDescriptorFactory.HUE_GREEN
@@ -145,19 +144,13 @@ fun RoutePlanScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部高德地图视图
         AndroidView(
             factory = { mapView },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp)
+            modifier = Modifier.fillMaxWidth().height(250.dp)
         )
 
-        // 算路控制与 KPI 卡片
         Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
@@ -179,18 +172,23 @@ fun RoutePlanScreen(
                             label = { Text("原勾选序", fontSize = 12.sp) }
                         )
                     }
-                    if (savedKm > 0.2) {
-                        Surface(
-                            color = Color(0xFFECFDF5),
-                            shape = RoundedCornerShape(8.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (savedKm > 0.2) {
+                            Surface(color = Color(0xFFECFDF5), shape = RoundedCornerShape(8.dp)) {
+                                Text(
+                                    "省 %.1f km".format(savedKm),
+                                    color = Color(0xFF047857),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = onImportVisitPlan,
+                            contentPadding = PaddingValues(horizontal = 6.dp)
                         ) {
-                            Text(
-                                "省 %.1f km".format(savedKm),
-                                color = Color(0xFF047857),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            Text("导入计划表", fontSize = 12.sp)
                         }
                     }
                 }
@@ -204,16 +202,17 @@ fun RoutePlanScreen(
             }
         }
 
-        // 有序拜访清单
         if (orderedStops.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("尚未选择要拜访的客户", fontWeight = FontWeight.Bold, color = Color(0xFF475569))
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onGoPickCustomers) { Text("去「客户」页勾选") }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("尚未添加今日拜访计划", fontWeight = FontWeight.Bold, color = Color(0xFF475569))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = onImportVisitPlan) { Text("导入今日计划表") }
+                        OutlinedButton(onClick = onGoPickCustomers) { Text("手动勾选客户") }
+                    }
                 }
             }
         } else {
@@ -274,9 +273,7 @@ private fun RouteStopCard(
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (visited) Color(0xFFF0FDF4) else Color.White
-        ),
+        colors = CardDefaults.cardColors(containerColor = if (visited) Color(0xFFF0FDF4) else Color.White),
         border = BorderStroke(1.dp, if (visited) Color(0xFFBBF7D0) else Color(0xFFE2E8F0))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -292,15 +289,21 @@ private fun RouteStopCard(
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    TextButton(
-                        onClick = onOpenDetail,
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
+                    TextButton(onClick = onOpenDetail, contentPadding = PaddingValues(0.dp)) {
                         Text(
-                            customer.shopName,
+                            customer.displayName,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             textDecoration = if (visited) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (customer.displayShopSubtitle.isNotBlank()) {
+                        Text(
+                            customer.displayShopSubtitle,
+                            fontSize = 11.sp,
+                            color = Color(0xFF1E40AF),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

@@ -37,12 +37,14 @@ fun CustomerDetailSheet(
     onDismiss: () -> Unit,
     onSavePhone: (String) -> Unit,
     onCalibrateCoord: () -> Unit,
-    onQuickPhoto: () -> Unit
+    onQuickPhoto: () -> Unit,
+    onDeleteCustomer: () -> Unit
 ) {
     val context = LocalContext.current
     var phoneInput by remember(customer.customerCode, customer.displayPhone) {
         mutableStateOf(customer.displayPhone)
     }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color.White) {
         Column(
@@ -53,14 +55,16 @@ fun CustomerDetailSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(customer.shopName, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(customer.displayName, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            if (customer.displayShopSubtitle.isNotBlank()) {
+                Text(customer.displayShopSubtitle, fontSize = 13.sp, color = Color(0xFF1E40AF), fontWeight = FontWeight.Medium)
+            }
             Text(
                 "许可证号：${customer.licenseNo} · ${customer.tierName} · ${customer.terminalType}",
                 fontSize = 12.sp,
                 color = Color(0xFF64748B)
             )
 
-            // 快捷操作
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { AmapNavigator.navigateTo(context, customer) },
@@ -97,7 +101,6 @@ fun CustomerDetailSheet(
                 }
             }
 
-            // 脱敏手机号本地补全
             Surface(color = Color(0xFFFFFBEB), shape = RoundedCornerShape(14.dp)) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -120,7 +123,6 @@ fun CustomerDetailSheet(
                 }
             }
 
-            // 坐标校准
             Surface(color = Color(0xFFF8FAFC), shape = RoundedCornerShape(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -142,7 +144,6 @@ fun CustomerDetailSheet(
                 }
             }
 
-            // 该客户照片预览
             Text("该客户专属照片 (${photos.size} 张)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             if (photos.isEmpty()) {
                 Text("暂无照片，点击上方「拍照归档」添加", fontSize = 12.sp, color = Color(0xFF94A3B8))
@@ -176,16 +177,50 @@ fun CustomerDetailSheet(
                 }
             }
 
-            // 档案明细
             Text("完整业务档案", fontSize = 13.sp, fontWeight = FontWeight.Bold)
             InfoRow("企业字号", customer.companyName)
+            InfoRow("店铺门头", customer.shopName)
             InfoRow("负责人", customer.ownerName)
             InfoRow("经营场所", customer.address)
             InfoRow("营销线路", customer.routeLine)
             InfoRow("订货批次", customer.orderBatch)
             InfoRow("市场/业态", "${customer.marketType} · ${customer.businessType}")
             InfoRow("信用等级", "${customer.creditLevel}级 (${customer.creditScore})")
+
+            HorizontalDivider(color = Color(0xFFF1F5F9))
+
+            // 客户管理：删除该客户
+            OutlinedButton(
+                onClick = { showDeleteConfirm = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626))
+            ) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("删除该客户及关联照片", fontWeight = FontWeight.Bold)
+            }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("确认删除「${customer.displayName}」？", fontWeight = FontWeight.Bold) },
+            text = { Text("删除后将同步清理该客户的 ${photos.size} 张本地照片，且无法恢复。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteCustomer()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+            }
+        )
     }
 }
 
@@ -224,12 +259,12 @@ fun CapturePhotoDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("${initialCustomer.shopName} (${initialCustomer.ownerName})", maxLines = 1)
+                        Text("${initialCustomer.displayName} (${initialCustomer.ownerName})", maxLines = 1)
                     }
                     DropdownMenu(expanded = dropdownExpanded, onDismissRequest = { dropdownExpanded = false }) {
                         customers.forEach { c ->
                             DropdownMenuItem(
-                                text = { Text("${c.shopName} · ${c.tierName}") },
+                                text = { Text("${c.displayName} · ${c.tierName}") },
                                 onClick = {
                                     onCustomerChange(c)
                                     dropdownExpanded = false
@@ -262,7 +297,7 @@ fun CapturePhotoDialog(
                 )
 
                 Text(
-                    "归档目录：${initialCustomer.shopName}_${initialCustomer.licenseNo}/$selectedCategory/",
+                    "归档目录：${initialCustomer.displayName}_${initialCustomer.licenseNo}/$selectedCategory/",
                     fontSize = 11.sp,
                     color = Color(0xFF1677FF)
                 )

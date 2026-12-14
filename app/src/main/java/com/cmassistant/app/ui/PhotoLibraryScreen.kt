@@ -52,7 +52,6 @@ fun PhotoLibraryScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            // 水印与导出工具栏
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White)
@@ -65,7 +64,7 @@ fun PhotoLibraryScreen(
                     ) {
                         Column {
                             Text("自动业务水印", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("拍摄时自动打上：店名 + 许可证号 + 时间", fontSize = 11.sp, color = Color(0xFF64748B))
+                            Text("拍摄时自动打上：企业字号 + 许可证号 + 时间", fontSize = 11.sp, color = Color(0xFF64748B))
                         }
                         Switch(checked = state.watermarkEnabled, onCheckedChange = onToggleWatermark)
                     }
@@ -91,7 +90,6 @@ fun PhotoLibraryScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            // 分类筛选标签
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -131,16 +129,21 @@ fun PhotoLibraryScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            customer?.shopName ?: code,
+                                            customer?.displayName ?: code,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            "${customer?.licenseNo ?: code} · ${list.size} 张",
+                                            listOfNotNull(
+                                                customer?.displayShopSubtitle?.takeIf { it.isNotBlank() },
+                                                "${customer?.licenseNo ?: code} · ${list.size} 张"
+                                            ).joinToString(" · "),
                                             fontSize = 11.sp,
-                                            color = Color(0xFF64748B)
+                                            color = Color(0xFF64748B),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     TextButton(onClick = { onQuickPhoto(customer) }) {
@@ -150,7 +153,6 @@ fun PhotoLibraryScreen(
                                     }
                                 }
 
-                                // 2 列照片网格
                                 list.chunked(2).forEach { rowItems ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -208,11 +210,10 @@ fun PhotoLibraryScreen(
         }
     }
 
-    // 照片详情与改分类弹窗
     previewPhoto?.let { photo ->
         AlertDialog(
             onDismissRequest = { previewPhoto = null },
-            title = { Text("${customerMap[photo.customerCode]?.shopName ?: ""} · ${photo.category}", fontSize = 16.sp) },
+            title = { Text("${customerMap[photo.customerCode]?.displayName ?: ""} · ${photo.category}", fontSize = 16.sp) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AsyncImage(

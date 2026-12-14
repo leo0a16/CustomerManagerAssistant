@@ -11,56 +11,142 @@ import java.io.InputStreamReader
 import java.util.zip.ZipInputStream
 
 /**
- * 轻量级纯 Kotlin Excel (.xlsx) & CSV 导入器（零第三方庞大依赖，避免 Android POI 崩溃）。
- * 直接识别《客户信息模板.xlsx》中的 44 个标准字段并自动将 WGS-84 经纬度转为高德 GCJ-02。
+ * 轻量级纯 Kotlin Excel (.xlsx) & CSV 导入器：
+ * 1) parseFromUri：完整导入/更新客户档案表（支持 44 列模板）。
+ * 2) parseVisitPlanFromUri：批量导入今日拜访计划（支持完整客户表，也支持仅含客户编码/许可证号/企业字号名称的精简名单表）。
  */
+data class VisitPlanImportRow(
+    val customerCode: String,
+    val licenseNo: String,
+    val companyName: String,
+    val shopName: String,
+    val fullCustomer: CustomerEntity?
+)
+
 object ExcelImporter {
 
     fun parseFromUri(context: Context, uri: Uri, fileNameHint: String = ""): List<CustomerEntity> {
-        val lower = (fileNameHint.ifBlank { uri.lastPathSegment ?: "" }).lowercase()
-        return if (lower.endsWith(".csv") || lower.endsWith(".txt")) {
-            parseCsv(context, uri)
-        } else {
-            parseXlsx(context, uri)
+        val rows = readRawRows(context, uri, fileNameHint)
+        return mapRowsToCustomers(rows)
+    }
+
+    fun parseVisitPlanFromUri(context: Context, uri: Uri, fileNameHint: String = ""): List<VisitPlanImportRow> {
+        val rows = readRawRows(context, uri, fileNameHint)
+        if (rows.isEmpty()) return emptyList()
+
+        // 兼容无表头的单列名单（直接每行写许可证号或企业字号名称）
+        val firstRow = rows.first().map { it.trim() }
+        val looksLikeHeader = firstRow.any { h ->
+            h.contains("编码") || h.contains("许可") || h.contains("企业") ||
+                h.contains("字号") || h.contains("门头") || h.contains("客户") || h.contains("名称")
+        }
+
+        if (!looksLikeHeader) {
+            return rows.mapNotNull { r ->
+                val v = r.firstOrNull()?.trim().orEmpty()
+                if (v.isBlank()) null
+                else VisitPlanImportRow(
+                    customerCode = v,
+                    licenseNo = v,
+                    companyName = v,
+                    shopName = v,
+                    fullCustomer = null
+                )
+            }
+        }
+
+        val fullMap = mapRowsToCustomers(rows).associateBy { it.customerCode }
+        val header = firstRow
+
+        fun findCol(vararg keywords: String): Int {
+            for (kw in keywords) {
+                val exact = header.indexOfFirst { it == kw }
+                if (exact >= 0) return exact
+            }
+            for (kw in keywords) {
+                val partial = header.indexOfFirst { it.contains(kw) }
+                if (partial >= 0) return partial
+            }
+            return -1
+        }
+
+        val idxCode = findCol("客户编码", "零售许可证号", "许可证号")
+        val idxLic = findCol("零售许可证号", "许可证号", "客户编码")
+        val idxCompany = findCol("企业（字号）名称", "企业(字号)名称", "企业名称", "字号名称", "客户名称")
+        val idxShop = findCol("店铺门头名称", "门头名称")
+
+        fun List<String>.col(i: Int): String = if (i in indices) this[i].trim() else ""
+
+        return rows.drop(1).mapNotNull { r ->
+            val code = r.col(idxCode).ifBlank { r.col(idxLic) }
+            val lic = r.col(idxLic).ifBlank { code }
+            val company = r.col(idxCompany)
+            val shop = r.col(idxShop)
+            if (code.isBlank() && company.isBlank() && shop.isBlank()) return@mapNotNull null
+
+            val candidate = fullMap[code]
+            val validFull = candidate?.takeIf { it.hasValidCoord || it.address.isNotBlank() }
+
+            VisitPlanImportRow(
+                customerCode = code,
+                licenseNo = lic,
+                companyName = company,
+                shopName = shop,
+                fullCustomer = validFull
+            )
         }
     }
 
-    private fun parseCsv(context: Context, uri: Uri): List<CustomerEntity> {
+    private fun readRawRows(context: Context, uri: Uri, fileNameHint: String): List<List<String>> {
+        val lower = (fileNameHint.ifBlank { uri.lastPathSegment ?: "" }).lowercase()
+        return if (lower.endsWith(".csv") || lower.endsWith(".txt")) {
+            readCsvRows(context, uri)
+        } else {
+            val xlsx = readXlsxRows(context, uri)
+            if (xlsx.isNotEmpty()) xlsx else readCsvRows(context, uri)
+        }
+    }
+
+    private fun readCsvRows(context: Context, uri: Uri): List<List<String>> {
         val rows = mutableListOf<List<String>>()
         context.contentResolver.openInputStream(uri)?.use { input ->
             BufferedReader(InputStreamReader(input, Charsets.UTF_8)).useLines { lines ->
                 lines.forEach { line ->
-                    if (line.isNotBlank()) {
-                        rows.add(line.split(",").map { it.trim().trim('"') })
+                    val cleaned = line.removePrefix("﻿")
+                    if (cleaned.isNotBlank()) {
+                        rows.add(cleaned.split(",").map { it.trim().trim('"') })
                     }
                 }
             }
         }
-        return mapRowsToCustomers(rows)
+        return rows
     }
 
-    private fun parseXlsx(context: Context, uri: Uri): List<CustomerEntity> {
+    private fun readXlsxRows(context: Context, uri: Uri): List<List<String>> {
         var sharedStringsXml: ByteArray? = null
         var sheet1Xml: ByteArray? = null
 
-        context.contentResolver.openInputStream(uri)?.use { raw ->
-            ZipInputStream(raw).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    when (entry.name) {
-                        "xl/sharedStrings.xml" -> sharedStringsXml = zis.readBytes()
-                        "xl/worksheets/sheet1.xml" -> sheet1Xml = zis.readBytes()
+        try {
+            context.contentResolver.openInputStream(uri)?.use { raw ->
+                ZipInputStream(raw).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        when (entry.name) {
+                            "xl/sharedStrings.xml" -> sharedStringsXml = zis.readBytes()
+                            "xl/worksheets/sheet1.xml" -> sheet1Xml = zis.readBytes()
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
                 }
             }
+        } catch (_: Exception) {
+            return emptyList()
         }
 
         val sharedStrings = sharedStringsXml?.let { parseSharedStrings(it) } ?: emptyList()
         val sheetBytes = sheet1Xml ?: return emptyList()
-        val rows = parseSheetRows(sheetBytes, sharedStrings)
-        return mapRowsToCustomers(rows)
+        return parseSheetRows(sheetBytes, sharedStrings)
     }
 
     private fun parseSharedStrings(xmlBytes: ByteArray): List<String> {
@@ -174,8 +260,8 @@ object ExcelImporter {
 
         val idxCode = findCol("客户编码", "零售许可证号")
         val idxLic = findCol("零售许可证号", "客户编码")
-        val idxCompany = findCol("企业（字号）名称", "企业名称")
-        val idxShop = findCol("店铺门头名称", "门头名称", "企业（字号）名称")
+        val idxCompany = findCol("企业（字号）名称", "企业(字号)名称", "企业名称", "字号名称")
+        val idxShop = findCol("店铺门头名称", "门头名称")
         val idxOwner = findCol("实际经营者姓名", "负责人(经营者)姓名", "负责人")
         val idxPhone = findCol("实际经营者联系电话", "负责人(经营者)联系电话", "订货电话")
         val idxAddr = findCol("经营场所", "地址")
@@ -197,8 +283,9 @@ object ExcelImporter {
 
         return rows.drop(1).mapNotNull { r ->
             val code = r.col(idxCode).ifBlank { r.col(idxLic) }
-            val shop = r.col(idxShop).ifBlank { r.col(idxCompany) }
-            if (code.isBlank() && shop.isBlank()) return@mapNotNull null
+            val company = r.col(idxCompany)
+            val shop = r.col(idxShop)
+            if (code.isBlank() && company.isBlank() && shop.isBlank()) return@mapNotNull null
 
             val wgsLng = r.col(idxLng).toDoubleOrNull() ?: 0.0
             val wgsLat = r.col(idxLat).toDoubleOrNull() ?: 0.0
@@ -208,11 +295,14 @@ object ExcelImporter {
                 GeoPoint(0.0, 0.0)
             }
 
+            val finalCompany = company.ifBlank { shop.ifBlank { code } }
+            val finalShop = shop.ifBlank { finalCompany }
+
             CustomerEntity(
-                customerCode = code.ifBlank { "AUTO_${shop.hashCode()}" },
+                customerCode = code.ifBlank { "AUTO_${finalCompany.hashCode()}" },
                 licenseNo = r.col(idxLic).ifBlank { code },
-                companyName = r.col(idxCompany).ifBlank { shop },
-                shopName = shop.ifBlank { code },
+                companyName = finalCompany,
+                shopName = finalShop,
                 ownerName = r.col(idxOwner),
                 maskedPhone = r.col(idxPhone),
                 address = r.col(idxAddr),

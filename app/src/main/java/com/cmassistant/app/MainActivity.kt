@@ -32,7 +32,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 高德 SDK 合规隐私声明（必须在使用地图/定位前调用）
         MapsInitializer.updatePrivacyShow(this, true, true)
         MapsInitializer.updatePrivacyAgree(this, true)
 
@@ -57,14 +56,16 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val state by vm.uiState.collectAsState()
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0: 客户, 1: 路线, 2: 照片库
+    var activeTab by remember { mutableIntStateOf(0) }
     var detailCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
     var captureTarget by remember { mutableStateOf<CustomerEntity?>(null) }
     var pendingCategory by remember { mutableStateOf(PhotoCategories.COUNTER) }
     var pendingNote by remember { mutableStateOf("") }
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var importMenuExpanded by remember { mutableStateOf(false) }
+    var showVisitPlanModeDialog by remember { mutableStateOf(false) }
+    var replaceVisitPlanOnImport by remember { mutableStateOf(false) }
 
-    // 申请定位和相机权限
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
@@ -78,7 +79,6 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
         )
     }
 
-    // Toast 提示
     LaunchedEffect(state.toastMessage) {
         state.toastMessage?.let {
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
@@ -86,14 +86,34 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
         }
     }
 
-    // Excel / CSV 文件选择器
-    val importLauncher = rememberLauncherForActivityResult(
+    val excelMimeTypes = arrayOf(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/csv",
+        "text/comma-separated-values",
+        "*/*"
+    )
+
+    // 导入客户档案库
+    val importLibraryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let { vm.importExcel(it, it.lastPathSegment ?: "import.xlsx") }
+        uri?.let { vm.importExcel(it, it.lastPathSegment ?: "customers.xlsx") }
     }
 
-    // 系统相机拍照回调
+    // 导入今日拜访计划
+    val importVisitPlanLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let {
+            vm.importVisitPlanExcel(
+                uri = it,
+                fileName = it.lastPathSegment ?: "visit_plan.xlsx",
+                replaceExisting = replaceVisitPlanOnImport,
+                onComplete = { count -> if (count > 0) activeTab = 1 }
+            )
+        }
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture()
     ) { success ->
@@ -106,7 +126,6 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
         }
     }
 
-    // 相册选图回调
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
@@ -137,21 +156,33 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
                     }
                 },
                 actions = {
-                    TextButton(
-                        onClick = {
-                            importLauncher.launch(
-                                arrayOf(
-                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    "text/csv",
-                                    "text/comma-separated-values",
-                                    "*/*"
-                                )
+                    Box {
+                        TextButton(onClick = { importMenuExpanded = true }) {
+                            Icon(Icons.Default.UploadFile, contentDescription = "导入Excel", tint = Color.White)
+                            Spacer(Modifier.width(4.dp))
+                            Text("导入Excel", color = Color.White, fontSize = 12.sp)
+                        }
+                        DropdownMenu(
+                            expanded = importMenuExpanded,
+                            onDismissRequest = { importMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.PlaylistAddCheck, contentDescription = null) },
+                                text = { Text("导入今日拜访计划（批量勾选）") },
+                                onClick = {
+                                    importMenuExpanded = false
+                                    showVisitPlanModeDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.TableChart, contentDescription = null) },
+                                text = { Text("导入/更新客户档案库") },
+                                onClick = {
+                                    importMenuExpanded = false
+                                    importLibraryLauncher.launch(excelMimeTypes)
+                                }
                             )
                         }
-                    ) {
-                        Icon(Icons.Default.UploadFile, contentDescription = "导入Excel", tint = Color.White)
-                        Spacer(Modifier.width(4.dp))
-                        Text("导入Excel", color = Color.White, fontSize = 12.sp)
                     }
                 }
             )
@@ -207,8 +238,10 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
                     onToggleSelect = vm::toggleSelect,
                     onSelectAll = vm::selectAll,
                     onClearSelection = vm::clearSelection,
+                    onDeleteCustomers = vm::deleteCustomers,
                     onOpenDetail = { detailCustomer = it },
                     onQuickPhoto = { captureTarget = it },
+                    onImportVisitPlan = { showVisitPlanModeDialog = true },
                     onGoPlanRoute = {
                         vm.setRouteOptimizedMode(true)
                         activeTab = 1
@@ -226,6 +259,7 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
                     onQuickPhoto = { captureTarget = it },
                     onOpenDetail = { detailCustomer = it },
                     onGoPickCustomers = { activeTab = 0 },
+                    onImportVisitPlan = { showVisitPlanModeDialog = true },
                     onLocationUpdated = vm::updateCurrentLocation
                 )
                 2 -> PhotoLibraryScreen(
@@ -254,7 +288,38 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
         }
     }
 
-    // 客户档案详情弹窗
+    // 选择导入今日拜访计划的方式（追加 / 覆盖）
+    if (showVisitPlanModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showVisitPlanModeDialog = false },
+            title = { Text("导入 Excel 批量添加今日拜访计划", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "支持直接导入完整客户表，或仅包含「客户编码 / 零售许可证号 / 企业字号名称」的 Excel(.xlsx) 或 CSV 名单。导入后自动勾选并跳转到高德最短路线规划。",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    replaceVisitPlanOnImport = false
+                    showVisitPlanModeDialog = false
+                    importVisitPlanLauncher.launch(excelMimeTypes)
+                }) { Text("追加到今日计划") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showVisitPlanModeDialog = false }) { Text("取消") }
+                    OutlinedButton(onClick = {
+                        replaceVisitPlanOnImport = true
+                        showVisitPlanModeDialog = false
+                        importVisitPlanLauncher.launch(excelMimeTypes)
+                    }) { Text("覆盖今日计划") }
+                }
+            }
+        )
+    }
+
+    // 客户档案详情弹窗（含删除单个客户）
     detailCustomer?.let { current ->
         val fresh = state.customers.find { it.customerCode == current.customerCode } ?: current
         CustomerDetailSheet(
@@ -263,7 +328,11 @@ fun CustomerManagerApp(vm: MainViewModel = viewModel()) {
             onDismiss = { detailCustomer = null },
             onSavePhone = { vm.savePatchedPhone(fresh.customerCode, it) },
             onCalibrateCoord = { vm.calibrateCustomerCoord(fresh.customerCode) },
-            onQuickPhoto = { captureTarget = fresh }
+            onQuickPhoto = { captureTarget = fresh },
+            onDeleteCustomer = {
+                vm.deleteCustomers(listOf(fresh.customerCode))
+                detailCustomer = null
+            }
         )
     }
 

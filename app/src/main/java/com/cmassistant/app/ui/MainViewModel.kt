@@ -19,7 +19,7 @@ data class UiState(
     val visitedCodes: Set<String> = emptySet(),
     val routeOptimizedMode: Boolean = true,
     val manualRouteOrder: List<String>? = null,
-    val currentLocation: GeoPoint = GeoPoint(32.1395, 120.5080), // 默认石庄服务部附近，定位成功后自动更新
+    val currentLocation: GeoPoint = GeoPoint(32.1395, 120.5080),
     val watermarkEnabled: Boolean = true,
     val toastMessage: String? = null
 )
@@ -101,13 +101,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearToast() {
-        _toastMessage.value = null
-    }
-
-    fun showToast(msg: String) {
-        _toastMessage.value = msg
-    }
+    fun clearToast() { _toastMessage.value = null }
+    fun showToast(msg: String) { _toastMessage.value = msg }
 
     fun updateCurrentLocation(lat: Double, lng: Double) {
         if (lat in 3.0..54.0 && lng in 73.0..136.0) {
@@ -123,10 +118,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectAll(codes: List<String>) {
-        val merged = (_selectedCodes.value + codes).distinct()
-        _selectedCodes.value = merged
+        _selectedCodes.value = (_selectedCodes.value + codes).distinct()
         _manualRouteOrder.value = null
-        showToast("已勾选 ${codes.size} 户待拜访")
+        showToast("已勾选 ${codes.size} 户加入今日拜访")
     }
 
     fun clearSelection() {
@@ -160,6 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _watermarkEnabled.value = enabled
     }
 
+    /** 导入完整客户档案库 */
     fun importExcel(uri: Uri, fileName: String) {
         viewModelScope.launch {
             try {
@@ -173,10 +168,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val (added, updated) = withContext(Dispatchers.IO) {
                     customerDao.mergeImported(parsed)
                 }
-                showToast("导入成功：新增 $added 户，更新 $updated 户（保留已补全电话与照片）")
+                showToast("客户库导入完成：新增 $added 户，更新 $updated 户")
             } catch (e: Exception) {
                 showToast("导入失败：${e.localizedMessage ?: "格式不支持"}")
             }
+        }
+    }
+
+    /**
+     * 导入 Excel 批量添加今日拜访计划：
+     * - 优先按 客户编码 / 零售许可证号 匹配本地客户库，其次按 企业字号名称 / 门头名称 匹配；
+     * - 若表格本身含完整客户信息且本地库尚无此户，则自动顺带入库；
+     * - replaceExisting = true 时覆盖今日计划，false 时追加到今日计划。
+     */
+    fun importVisitPlanExcel(
+        uri: Uri,
+        fileName: String,
+        replaceExisting: Boolean,
+        onComplete: (Int) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                val planRows = withContext(Dispatchers.IO) {
+                    ExcelImporter.parseVisitPlanFromUri(getApplication(), uri, fileName)
+                }
+                if (planRows.isEmpty()) {
+                    showToast("未从拜访计划表中解析到有效客户")
+                    return@launch
+                }
+
+                val existingList = withContext(Dispatchers.IO) { customerDao.getAllOnce() }
+                val byCode = existingList.associateBy { it.customerCode }.toMutableMap()
+                val byLic = existingList.associateBy { it.licenseNo }.toMutableMap()
+                val byCompany = existingList.associateBy { it.companyName }.toMutableMap()
+                val byShop = existingList.associateBy { it.shopName }.toMutableMap()
+
+                val newToInsert = mutableListOf<CustomerEntity>()
+                val matchedCodes = mutableListOf<String>()
+                var unmatched = 0
+
+                for (row in planRows) {
+                    val existing = byCode[row.customerCode]
+                        ?: byLic[row.licenseNo]
+                        ?: byCompany[row.companyName]
+                        ?: byShop[row.shopName]
+
+                    if (existing != null) {
+                        matchedCodes.add(existing.customerCode)
+                    } else if (row.fullCustomer != null) {
+                        newToInsert.add(row.fullCustomer)
+                        byCode[row.fullCustomer.customerCode] = row.fullCustomer
+                        matchedCodes.add(row.fullCustomer.customerCode)
+                    } else {
+                        unmatched++
+                    }
+                }
+
+                if (newToInsert.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { customerDao.mergeImported(newToInsert) }
+                }
+
+                val distinctMatched = matchedCodes.distinct()
+                if (distinctMatched.isEmpty()) {
+                    showToast("未匹配到任何本地客户，请先导入完整客户库或检查表头")
+                    return@launch
+                }
+
+                _selectedCodes.value = if (replaceExisting) {
+                    distinctMatched
+                } else {
+                    (_selectedCodes.value + distinctMatched).distinct()
+                }
+                _routeOptimizedMode.value = true
+                _manualRouteOrder.value = null
+
+                val extra = buildString {
+                    if (newToInsert.isNotEmpty()) append("（自动入库 ${newToInsert.size} 新户）")
+                    if (unmatched > 0) append("，另有 $unmatched 条未匹配")
+                }
+                showToast("已批量添加 ${distinctMatched.size} 户到今日拜访计划$extra")
+                onComplete(distinctMatched.size)
+            } catch (e: Exception) {
+                showToast("导入今日计划失败：${e.localizedMessage ?: "格式不支持"}")
+            }
+        }
+    }
+
+    /** 客户管理：删除单个或多个客户（同步清理本地照片文件） */
+    fun deleteCustomers(codes: List<String>) {
+        if (codes.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val linkedPhotos = photoDao.getByCustomerCodes(codes)
+            linkedPhotos.forEach { photo ->
+                runCatching { File(photo.filePath).delete() }
+            }
+            customerDao.deleteByCodes(codes)
+            val codeSet = codes.toSet()
+            _selectedCodes.value = _selectedCodes.value.filterNot { it in codeSet }
+            _visitedCodes.value = _visitedCodes.value - codeSet
+            _manualRouteOrder.value = _manualRouteOrder.value?.filterNot { it in codeSet }
+            showToast("已删除 ${codes.size} 位客户及其关联照片")
         }
     }
 
@@ -216,7 +307,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
-                showToast("已归档至 ${customer.shopName} / $category")
+                showToast("已归档至 ${customer.displayName} / $category")
             } catch (e: Exception) {
                 showToast("保存照片失败：${e.localizedMessage}")
             }
@@ -246,11 +337,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val uri = withContext(Dispatchers.IO) {
                 PhotoStorageManager.exportAllPhotosToZip(getApplication())
             }
-            if (uri != null) {
-                onReady(uri)
-            } else {
-                showToast("当前暂无可导出的照片")
-            }
+            if (uri != null) onReady(uri) else showToast("当前暂无可导出的照片")
         }
     }
 

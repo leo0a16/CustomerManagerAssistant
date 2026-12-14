@@ -12,11 +12,10 @@ android {
         applicationId = "com.cmassistant.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
-        // 从 GitHub Secrets (环境变量 AMAP_API_KEY) 自动注入高德 Key
-        manifestPlaceholders["AMAP_API_KEY"] = System.getenv("AMAP_API_KEY") ?: "YOUR_AMAP_ANDROID_KEY"
+        manifestPlaceholders["AMAP_API_KEY"] = System.getenv("AMAP_API_KEY").orEmpty().ifBlank { "YOUR_AMAP_ANDROID_KEY" }
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -28,9 +27,11 @@ android {
         if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
             create("release") {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: "amkey"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                storePassword = System.getenv("KEYSTORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("KEY_ALIAS").orEmpty().ifBlank { "amkey" }
+                keyPassword = System.getenv("KEY_PASSWORD").orEmpty().ifBlank {
+                    System.getenv("KEYSTORE_PASSWORD").orEmpty()
+                }
             }
         }
     }
@@ -84,19 +85,13 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Room 本地离线数据库
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
 
-    // Coil 图片加载
     implementation("io.coil-kt:coil-compose:2.6.0")
-
-    // 高德地图 3D + 定位 SDK
     implementation("com.amap.api:3dmap:10.0.600")
-
-    // 协程
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")

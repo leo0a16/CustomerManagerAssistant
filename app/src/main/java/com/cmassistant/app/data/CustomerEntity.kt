@@ -3,11 +3,6 @@ package com.cmassistant.app.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-/**
- * 客户实体：完整映射《客户信息模板.xlsx》44列核心维度。
- * 以 customerCode（客户编码/零售许可证号）为主键，支持重新导入 Excel 时去重更新，
- * 同时保护用户手动补全的真实手机号（patchedPhone）和现场校准坐标（coordCalibrated）。
- */
 @Entity(tableName = "customers")
 data class CustomerEntity(
     @PrimaryKey val customerCode: String,
@@ -36,6 +31,14 @@ data class CustomerEntity(
     val coordCalibrated: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
+    /** 主标题：优先展示企业（字号）名称 */
+    val displayName: String
+        get() = companyName.ifBlank { shopName.ifBlank { customerCode } }
+
+    /** 副标题：店铺门头名称 */
+    val displayShopSubtitle: String
+        get() = if (shopName.isNotBlank()) "门头：$shopName" else ""
+
     val displayPhone: String
         get() = patchedPhone.ifBlank { maskedPhone }
 

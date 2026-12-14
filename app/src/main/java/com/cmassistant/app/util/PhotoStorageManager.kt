@@ -12,11 +12,6 @@ import java.util.*
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/**
- * 客户专属照片归档引擎：
- * 目录规范：filesDir/CustomerPhotos/<门头名>_<客户编码>/<分类>/<yyyyMMdd_HHmmss>.jpg
- * 支持自动叠加业务水印（店名 + 许可证号 + 分类 + 拍摄时间 + 地址）以及一键打包 ZIP 分享。
- */
 object PhotoStorageManager {
 
     private fun sanitize(name: String): String =
@@ -32,10 +27,6 @@ object PhotoStorageManager {
         return tempFile to uri
     }
 
-    /**
-     * 将拍摄或相册选中的图片压缩、可选打业务水印，并保存到规范目录。
-     * 返回 Pair(绝对路径, 相对归档路径)。
-     */
     fun saveCustomerPhoto(
         context: Context,
         sourceUri: Uri,
@@ -43,7 +34,7 @@ object PhotoStorageManager {
         category: String,
         addWatermark: Boolean
     ): Pair<String, String> {
-        val customerFolder = "${sanitize(customer.shopName)}_${sanitize(customer.licenseNo)}"
+        val customerFolder = "${sanitize(customer.displayName)}_${sanitize(customer.licenseNo)}"
         val catFolder = sanitize(category)
         val targetDir = File(File(rootPhotoDir(context), customerFolder), catFolder).apply {
             if (!exists()) mkdirs()
@@ -77,7 +68,7 @@ object PhotoStorageManager {
         newCategory: String
     ): Pair<String, String> {
         val oldFile = File(oldFilePath)
-        val customerFolder = "${sanitize(customer.shopName)}_${sanitize(customer.licenseNo)}"
+        val customerFolder = "${sanitize(customer.displayName)}_${sanitize(customer.licenseNo)}"
         val catFolder = sanitize(newCategory)
         val targetDir = File(File(rootPhotoDir(context), customerFolder), catFolder).apply {
             if (!exists()) mkdirs()
@@ -90,7 +81,6 @@ object PhotoStorageManager {
         return newFile.absolutePath to "$customerFolder/$catFolder/${newFile.name}"
     }
 
-    /** 一键将所有归档照片按“客户/分类”目录树打包为 ZIP 并返回可分享 Uri */
     fun exportAllPhotosToZip(context: Context): Uri? {
         val root = rootPhotoDir(context)
         val files = root.walkTopDown().filter { it.isFile }.toList()
@@ -156,7 +146,7 @@ object PhotoStorageManager {
         }
 
         val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date())
-        val line1 = "${customer.shopName}（${customer.licenseNo}）· $category"
+        val line1 = "${customer.displayName}（${customer.licenseNo}）· $category"
         val line2 = "$timeStr  ${customer.address}"
 
         canvas.drawText(line1, pad, h - barHeight * 0.48f, mainPaint)
