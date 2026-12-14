@@ -52,6 +52,10 @@ fun RoutePlanScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    var mapExpanded by remember { mutableStateOf(false) }
+    var fitTrigger by remember { mutableIntStateOf(0) }
+    var lastReportedLoc by remember { mutableStateOf<GeoPoint?>(null) }
+
     val selectedRaw = remember(state.customers, state.selectedCodes) {
         val m = state.customers.associateBy { it.customerCode }
         state.selectedCodes.mapNotNull { m[it] }
@@ -72,6 +76,31 @@ fun RoutePlanScreen(
     val mapView = remember {
         MapView(context).apply { onCreate(Bundle()) }
     }
+
+    // 仅初始化一次高德定位蓝点样式：不自动把视角拉回中心，彻底消除抽搐
+    LaunchedEffect(mapView) {
+        val aMap = mapView.map ?: return@LaunchedEffect
+        val style = MyLocationStyle().apply {
+            myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
+            interval(5000L)
+            showMyLocation(true)
+        }
+        aMap.myLocationStyle = style
+        aMap.isMyLocationEnabled = true
+        aMap.uiSettings.isZoomControlsEnabled = false
+        aMap.setOnMyLocationChangeListener { loc ->
+            if (loc != null && loc.latitude in 3.0..54.0 && loc.longitude in 73.0..136.0) {
+                val prev = lastReportedLoc
+                val movedEnough = prev == null ||
+                    GeoCoordConverter.haversineKm(prev.lat, prev.lng, loc.latitude, loc.longitude) > 0.03
+                if (movedEnough) {
+                    lastReportedLoc = GeoPoint(loc.latitude, loc.longitude)
+                    onLocationUpdated(loc.latitude, loc.longitude)
+                }
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -88,15 +117,13 @@ fun RoutePlanScreen(
         }
     }
 
-    LaunchedEffect(orderedStops, state.visitedCodes, state.currentLocation) {
+    // 1. 仅在站点列表或打卡状态变化时更新标点与路线（不强行拉动镜头）
+    val routeSignature = remember(orderedStops) {
+        orderedStops.joinToString(",") { it.customerCode }
+    }
+    LaunchedEffect(routeSignature, state.visitedCodes) {
         val aMap = mapView.map ?: return@LaunchedEffect
         aMap.clear()
-        aMap.isMyLocationEnabled = true
-        aMap.setOnMyLocationChangeListener { loc ->
-            if (loc != null && loc.latitude != 0.0 && loc.longitude != 0.0) {
-                onLocationUpdated(loc.latitude, loc.longitude)
-            }
-        }
 
         val startLatLng = LatLng(state.currentLocation.lat, state.currentLocation.lng)
         aMap.addMarker(
@@ -107,13 +134,10 @@ fun RoutePlanScreen(
         )
 
         val linePoints = mutableListOf(startLatLng)
-        val boundsBuilder = LatLngBounds.Builder().include(startLatLng)
-
         orderedStops.forEachIndexed { idx, stop ->
             if (stop.hasValidCoord) {
                 val pt = LatLng(stop.gcjLat, stop.gcjLng)
                 linePoints.add(pt)
-                boundsBuilder.include(pt)
                 val visited = stop.customerCode in state.visitedCodes
                 aMap.addMarker(
                     MarkerOptions()
@@ -137,24 +161,86 @@ fun RoutePlanScreen(
                     .width(12f)
                     .color(AndroidColor.parseColor("#1677FF"))
             )
-            aMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 110))
+        }
+    }
+
+    // 2. 仅在“路线发生增减/重排”或用户手动点「全览」时才缩放一次视角
+    LaunchedEffect(routeSignature, fitTrigger) {
+        val aMap = mapView.map ?: return@LaunchedEffect
+        val startLatLng = LatLng(state.currentLocation.lat, state.currentLocation.lng)
+        val validStops = orderedStops.filter { it.hasValidCoord }
+        if (validStops.isNotEmpty()) {
+            val boundsBuilder = LatLngBounds.Builder().include(startLatLng)
+            validStops.forEach { boundsBuilder.include(LatLng(it.gcjLat, it.gcjLng)) }
+            aMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 120))
         } else {
             aMap.animateCamera(CameraUpdateFactory.newLatLngZoom(startLatLng, 13f))
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { mapView },
-            modifier = Modifier.fillMaxWidth().height(250.dp)
-        )
+        // 加大后的高德地图容器（默认 360dp，可一键展开至 540dp）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (mapExpanded) 540.dp else 360.dp)
+        ) {
+            AndroidView(
+                factory = { mapView },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // 右上角浮动控制：全览路线 + 放大/还原地图
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = { fitTrigger++ },
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.94f),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.CenterFocusStrong, contentDescription = "全览", modifier = Modifier.size(16.dp), tint = Color(0xFF1677FF))
+                        Spacer(Modifier.width(4.dp))
+                        Text("全览", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E293B))
+                    }
+                }
+                Surface(
+                    onClick = { mapExpanded = !mapExpanded },
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.94f),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (mapExpanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+                            contentDescription = "调整地图大小",
+                            modifier = Modifier.size(16.dp),
+                            tint = Color(0xFF1677FF)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (mapExpanded) "收起" else "放大", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E293B))
+                    }
+                }
+            }
+        }
 
         Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
